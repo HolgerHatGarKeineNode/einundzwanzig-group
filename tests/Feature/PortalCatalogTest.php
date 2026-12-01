@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Carbon\CarbonImmutable;
+use Einundzwanzig\Group\Portal\DisplayTimezone;
 use Einundzwanzig\Group\Portal\HttpPortalCatalog;
 use Einundzwanzig\Group\Portal\PortalCatalog;
 use Einundzwanzig\Group\Portal\PortalStatus;
@@ -48,7 +50,8 @@ test('meetups are mapped field by field and unmappable rows are dropped', functi
     expect($meetups[0]->name)->toBe('Einundzwanzig Nordburgenland');
     expect($meetups[0]->country)->toBe('AT');
     expect($meetups[0]->countryCode())->toBe('at');
-    expect($meetups[0]->nextEventStart?->format('Y-m-d H:i'))->toBe('2026-09-18 14:00');
+    // The Portal says `2026-09-18 14:00` (UTC); the page shows Vienna/Berlin summer time.
+    expect($meetups[0]->nextEventStart?->format('Y-m-d H:i'))->toBe('2026-09-18 16:00');
     // The deep link is DERIVED (`…/<country>/meetup/<slug>`) — measured 100 % derivable
     // over all 304 meetups of 2026-07-19, so carrying the field would be a second truth.
     expect($meetups[0]->portalLink('https://portal.test'))->toBe('https://portal.test/at/meetup/einundzwanzig-nordburgenland');
@@ -64,7 +67,7 @@ test('a course without its own image has NO image — the Portal placeholder is 
 
     expect($kurse[44]->image)->toBe('https://portal.test/storage/2027/kurs.jpg');
     expect($kurse[44]->lecturerName)->toBe('Johannes');
-    expect($kurse[44]->nextEvent?->format('Y-m-d H:i'))->toBe('2026-11-25 17:30');
+    expect($kurse[44]->nextEvent?->format('Y-m-d H:i'))->toBe('2026-11-25 18:30');
     expect($kurse[45]->image)->toBeNull();
 });
 
@@ -75,7 +78,7 @@ test('a date carries its meetup flat and the 31923 coordinate the Portal publish
 
     // Ascending by start — the Termine list groups by day and must not sort again.
     expect(array_map(fn ($e) => $e->start->format('Y-m-d H:i'), $events))
-        ->toBe(['2026-09-18 14:00', '2026-09-21 16:00']);
+        ->toBe(['2026-09-18 16:00', '2026-09-21 18:00']);
     // The slug is read out of `meetup.portalLink` (the events endpoint carries no slug
     // field) — without it the row could not link to the meetup page.
     expect($events[0]->meetupSlug)->toBe('einundzwanzig-nordburgenland');
@@ -182,7 +185,7 @@ test('the palette index projects all four lists into compact rows', function () 
     $meetup = $byType['meetup']->firstWhere('ref', 'einundzwanzig-nordburgenland');
     expect($meetup->title)->toBe('Einundzwanzig Nordburgenland');
     expect($meetup->subtitle)->toBe('Nordburgenland · AT');
-    expect($meetup->date)->toBe('2026-09-18 14:00');
+    expect($meetup->date)->toBe('2026-09-18 16:00');
     // An EVENT row points at its meetup: the read-only surfaces have no page per date, so
     // the date's id would be a key without a door.
     expect($byType['event']->first()->ref)->toBe('einundzwanzig-nordburgenland');
@@ -203,4 +206,68 @@ test('the index can be narrowed by type and filtered server-side', function () {
     $treffer = $catalog->search('neumarkt');
     expect(collect($treffer)->pluck('title')->all())->toContain('Johannes');
     expect(collect($treffer)->pluck('title')->all())->not->toContain('Alex Buck');
+});
+
+test('dates leave the catalog in the display zone — the Portal delivers UTC (#4)', function () {
+    // twenty-one-companion #4: every date read one hour early, because the pages formatted
+    // the Portal's UTC instants as they came. Both Portal spellings of one instant — the
+    // bare `Y-m-d H:i` of the lean list and the `Z` of the detail — must land on the same
+    // wall clock.
+    portalFakes([
+        'portal.test/api/mobile/meetups' => Http::response([[
+            'id' => 1, 'name' => 'Einundzwanzig Darmstadt', 'slug' => 'einundzwanzig-darmstadt',
+            'city' => 'Darmstadt', 'country' => 'DE', 'latitude' => 49.9, 'longitude' => 8.6,
+            'logo' => null, 'next_event_start' => '2026-12-01 17:30',
+        ], [
+            // 23:30 UTC is already the NEXT day in Berlin — the day bucket must follow.
+            'id' => 2, 'name' => 'Spät', 'slug' => 'spaet',
+            'city' => 'Berlin', 'country' => 'DE', 'latitude' => 52.5, 'longitude' => 13.4,
+            'logo' => null, 'next_event_start' => '2026-12-01T23:30:00.000000Z',
+        ]]),
+    ]);
+
+    $meetups = app(PortalCatalog::class)->meetups();
+
+    expect($meetups[0]->nextEventStart?->format('Y-m-d H:i T'))->toBe('2026-12-01 18:30 CET');
+    expect($meetups[1]->nextEventStart?->toDateString())->toBe('2026-12-02');
+    // The instant itself is untouched — sorting and „is it past" keep working.
+    expect($meetups[0]->nextEventStart?->getTimestamp())->toBe(strtotime('2026-12-01 17:30:00 UTC'));
+});
+
+test('the web display zone comes from config and falls back on nonsense', function () {
+    config(['group.display_timezone' => 'America/New_York']);
+    expect(app(DisplayTimezone::class)->name())->toBe('America/New_York');
+
+    config(['group.display_timezone' => 'Mars/Olympus']);
+    expect(app(DisplayTimezone::class)->name())->toBe('Europe/Berlin');
+});
+
+test('the date window starts at TODAY on the reader\'s clock, not on UTC\'s (#4)', function () {
+    // 01:00 UTC on the 2nd is still the evening of the 1st in New York. A window that took
+    // „today" from UTC and read it in New York dropped tonight's 20:30 meetup (review of #4).
+    config(['group.display_timezone' => 'America/New_York']);
+    $this->travelTo(CarbonImmutable::parse('2026-12-02 01:00:00', 'UTC'));
+    portalFakes([
+        'portal.test/api/meetup-events/*' => Http::response([
+            [
+                'id' => 77, 'start' => '2026-12-02T01:30:00.000000Z', 'location' => 'Brooklyn',
+                'meetup.name' => 'Bitcoin NYC', 'meetup.portalLink' => 'https://portal.test/us/meetup/bitcoin-nyc',
+                'meetup.country' => 'US', 'meetup.city' => 'New York', 'meetup.logo' => null,
+            ],
+            // 03:00 UTC on the 1st is 22:00 on the 30th in New York — yesterday, out.
+            [
+                'id' => 76, 'start' => '2026-12-01T03:00:00.000000Z', 'location' => 'Brooklyn',
+                'meetup.name' => 'Bitcoin NYC', 'meetup.portalLink' => 'https://portal.test/us/meetup/bitcoin-nyc',
+                'meetup.country' => 'US', 'meetup.city' => 'New York', 'meetup.logo' => null,
+            ],
+        ]),
+    ]);
+
+    [$from, $to] = app(PortalCatalog::class)->indexEventWindow();
+    expect($from)->toBe('2026-12-01');
+
+    $events = app(PortalCatalog::class)->events($from, $to);
+    // The fake answers every monthly request alike, hence unique.
+    expect(array_values(array_unique(array_map(fn ($e) => $e->id, $events))))->toBe([77]);
+    expect($events[0]->start->format('Y-m-d H:i'))->toBe('2026-12-01 20:30');
 });

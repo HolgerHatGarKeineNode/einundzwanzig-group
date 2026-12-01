@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Carbon\CarbonImmutable;
 use Einundzwanzig\Group\Portal\HttpPortalCatalog;
 use Einundzwanzig\Group\Portal\PortalAffordances;
 use Einundzwanzig\Group\Portal\PortalStatus;
@@ -66,6 +67,9 @@ test('a Livewire roundtrip survives every new page', function () {
 test('the meetups list searches, filters by country and windows the rows', function () {
     Livewire::test('group::meetups')
         ->assertSee('Einundzwanzig Nordburgenland')
+        // The Portal's `14:00` is UTC; the badge shows it on the reader's clock (#4).
+        ->assertSee('16:00')
+        ->assertDontSee('14:00')
         ->assertSee('Bitcoin Meetup Jever')
         // The search runs over name AND city — the city is why somebody types „Jever".
         ->set('suche', 'jever')
@@ -271,4 +275,27 @@ test('sharing hands over the next date, not the bare page', function () {
     Livewire::test('group::meetup', ['slug' => 'einundzwanzig-nordburgenland'])
         ->call('teilen')
         ->assertDispatched('group-share');
+});
+
+test('the Termine list starts at today on the reader\'s clock (#4)', function () {
+    // 01:00 UTC on the 2nd is the evening of the 1st in New York. A window that took
+    // „today" from UTC dropped tonight's meetup from this list for readers west of UTC.
+    config(['group.display_timezone' => 'America/New_York']);
+    $this->travelTo(CarbonImmutable::parse('2026-12-02 01:00:00', 'UTC'));
+    $row = fn (int $id, string $start, string $name): array => [
+        'id' => $id, 'start' => $start, 'location' => 'Brooklyn',
+        'meetup.name' => $name, 'meetup.portalLink' => 'https://portal.test/us/meetup/'.$id,
+        'meetup.country' => 'US', 'meetup.city' => 'New York', 'meetup.logo' => null,
+    ];
+    portalFakes([
+        'portal.test/api/meetup-events/*' => Http::response([
+            $row(77, '2026-12-02T01:30:00.000000Z', 'Tonight NYC'),
+            $row(76, '2026-12-01T03:00:00.000000Z', 'Yesterday NYC'),
+        ]),
+    ]);
+
+    Livewire::test('group::meetups', ['ansicht' => 'termine'])
+        ->assertSee('Tonight NYC')
+        ->assertSee('20:30')
+        ->assertDontSee('Yesterday NYC');
 });

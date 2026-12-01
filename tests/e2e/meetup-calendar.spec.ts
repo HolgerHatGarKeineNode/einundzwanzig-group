@@ -386,9 +386,8 @@ test.describe('Meetup dates (NIP-52)', () => {
         expect(state.source, 'the card is not on the HTTP fallback').toBe('http')
         expect(state.dateLabel, 'the fallback shows no date').not.toBe('')
         expect(state.canRsvp, 'there is nothing to answer without a signed date').toBe(false)
-        // `next_event_start` is a bare `YYYY-MM-DD HH:MM` and the API says nothing about
-        // which clock it is on. Naming a zone here would be an invention; leaving the
-        // label off would be the silence the label exists against.
+        // `next_event_start` is a bare `YYYY-MM-DD HH:MM` in UTC (`portalUtcIso`); the card
+        // shows it on the reader's clock and says so.
         expect(state.dateZone, 'the fallback date is not labelled as the reader\'s own time').toBe('deine Zeit')
         await expect(card.locator('[data-testid="meetup-event-disclosure"]')).toBeHidden()
 
